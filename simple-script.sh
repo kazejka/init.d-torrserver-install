@@ -13,7 +13,7 @@ init_language() {
     printf "2. English\n"
     printf "Ваш выбор / Your choice [1-2]: "
     read -r lang_choice
-    
+
     case $lang_choice in
         1) LANG="ru" ;;
         2) LANG="en" ;;
@@ -37,7 +37,7 @@ localize() {
                 "invalid_choice") echo "Invalid choice, try again" ;;
                 "install_path") echo "Enter installation path [/opt/torrserver]: " ;;
                 "service_name") echo "Enter service name [torrserver]: " ;;
-                "enter_ip") echo "Enter IP address [default: $DEFAULT_IP]: " ;;
+                "enter_ip") echo "Enter IP address [default: $param]: " ;;
                 "enter_port") echo "Enter port [8090]: " ;;
                 "port_range") echo "Port must be between 1-65535" ;;
                 "unsupported_arch") echo "Unsupported architecture: $param" ;;
@@ -92,7 +92,7 @@ localize() {
                 "invalid_choice") echo "Неверный выбор, попробуйте снова" ;;
                 "install_path") echo "Введите путь установки [/opt/torrserver]: " ;;
                 "service_name") echo "Введите имя сервиса [torrserver]: " ;;
-                "enter_ip") echo "Введите IP-адрес [по умолчанию: $DEFAULT_IP]: " ;;
+                "enter_ip") echo "Введите IP-адрес [по умолчанию: $param]: " ;;
                 "enter_port") echo "Введите порт [8090]: " ;;
                 "port_range") echo "Порт должен быть числом 1-65535" ;;
                 "unsupported_arch") echo "Неподдерживаемая архитектура: $param" ;;
@@ -172,15 +172,10 @@ success() {
 
 # Автоопределение IP роутера
 get_default_lan_ip() {
-    # Пробуем получить IP через uci
     local lan_ip=$(uci -q get network.lan.ipaddr)
-
-    # Если uci не сработал, пробуем ifconfig
     if [ -z "$lan_ip" ]; then
         lan_ip=$(ifconfig br-lan 2>/dev/null | awk '/inet addr/{print substr($2,6)}')
     fi
-
-    # Если и это не сработало, используем стандартный для OpenWrt
     echo "${lan_ip:-192.168.1.1}"
 }
 
@@ -200,7 +195,7 @@ get_architecture() {
     esac
 }
 
-# Валидация IP-адреса
+# Валидация IP-адреса — только возвращает 0/1, БЕЗ вызова error
 validate_ip() {
     ip="$1"
     if printf "%s" "$ip" | grep -Eq '^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?).){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'; then
@@ -209,7 +204,6 @@ validate_ip() {
     if printf "%s" "$ip" | grep -Eq '^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|::([0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4})$'; then
         return 0
     fi
-    error "invalid_ip" "$ip"
     return 1
 }
 
@@ -217,8 +211,8 @@ validate_ip() {
 get_latest_version() {
     local tmp_file=$(mktemp)
     wget -q -O "$tmp_file" "https://api.github.com/repos/YouROK/TorrServer/releases/latest"
-    local latest=$(sed -nE 's/.*"tag_name":\s*"([^"]+)".*/\1/p' "$tmp_file")
-    rm "$tmp_file"
+    local latest=$(sed -nE 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/p' "$tmp_file")
+    rm -f "$tmp_file"
     [ -z "$latest" ] && error "version_error"
     printf "%s\n" "$latest"
 }
@@ -235,7 +229,6 @@ get_current_version() {
 create_dirs() {
     LOG_DIR="$INSTALL_DIR/log"
     CONF_DIR="$INSTALL_DIR/conf"
-
     mkdir -p "$INSTALL_DIR" "$LOG_DIR" "$CONF_DIR" || error "dir_error"
     chmod 700 "$INSTALL_DIR" "$LOG_DIR" "$CONF_DIR"
 }
@@ -245,17 +238,14 @@ download_torrserver() {
     url="https://github.com/YouROK/TorrServer/releases/latest/download/TorrServer-linux-$ARCH"
     info "downloading" "$ARCH"
 
-    # Создаем временный файл
     temp_file="${INSTALL_DIR}/torrserver.tmp.$$"
 
-    # Скачиваем с проверкой ошибок
     if ! wget --timeout=30 -q -O "$temp_file" "$url"; then
         [ -f "$temp_file" ] && rm -f "$temp_file"
         error "download_error" ""
         return 1
     fi
 
-    # Останавливаем сервис если он существует
     if [ -f "/etc/init.d/$SERVICE_NAME" ]; then
         if ! "/etc/init.d/$SERVICE_NAME" stop >/dev/null 2>&1; then
             rm -f "$temp_file"
@@ -265,10 +255,8 @@ download_torrserver() {
         sleep 1
     fi
 
-    # Устанавливаем права
     chmod +x "$temp_file"
-    
-    # Пытаемся сжать бинарник через UPX если доступно
+
     if command -v upx >/dev/null 2>&1; then
         if upx --lzma --best "$temp_file" >/dev/null 2>&1; then
             info "upx_compressed" ""
@@ -276,7 +264,6 @@ download_torrserver() {
             info "upx_failed" ""
         fi
     else
-        # Пробуем установить UPX если не установлен
         info "upx_installing" ""
         if opkg update >/dev/null 2>&1 && opkg install upx >/dev/null 2>&1; then
             if upx --lzma --best "$temp_file" >/dev/null 2>&1; then
@@ -289,17 +276,15 @@ download_torrserver() {
         fi
     fi
 
-    # Атомарная замена файла
     if ! mv -f "$temp_file" "${INSTALL_DIR}/${SERVICE_NAME}"; then
         rm -f "$temp_file"
         error "move_error" ""
         return 1
     fi
-
     return 0
 }
 
-# Создание service-файла
+# Создание service-файла (добавлен флаг -ip)
 create_service_file() {
     info "creating_service"
     printf '#!/bin/sh /etc/rc.common
@@ -316,7 +301,7 @@ SERVICE_NAME="%s"
 
 start_service() {
     procd_open_instance
-    procd_set_param command "$APP" $IP_PARAM "$IP" -p "$PORT" -d "$CONF_DIR" -l "$LOG_FILE"
+    procd_set_param command "$APP" $IP_PARAM -ip "$IP" -p "$PORT" -d "$CONF_DIR" -l "$LOG_FILE"
     procd_set_param respawn
     procd_set_param respawn_retry 5
     procd_set_param stdout 1
@@ -341,41 +326,38 @@ stop_service() {
 
 # Настройки путей
 path_settings() {
-    printf "$(localize "install_path")"
+    printf "%s" "$(localize "install_path")"
     read -r INSTALL_DIR
     INSTALL_DIR=${INSTALL_DIR:-/opt/torrserver}
 
-    printf "$(localize "service_name")"
+    printf "%s" "$(localize "service_name")"
     read -r SERVICE_NAME
     SERVICE_NAME=${SERVICE_NAME:-torrserver}
 }
 
-# Настройки сервера
+# Настройки сервера (при неверном IP — цикл, а не exit)
 server_settings() {
-    # Автоопределение IP
     DEFAULT_IP=$(get_default_lan_ip)
 
     while :; do
-        printf "$(localize "enter_ip")" "$DEFAULT_IP"
+        printf "%s" "$(localize "enter_ip" "$DEFAULT_IP")"
         read -r IP
         IP="${IP:-$DEFAULT_IP}"
         if validate_ip "$IP"; then
             break
-        else
-            error "invalid_ip" "$IP"
         fi
+        info "invalid_ip" "$IP"
     done
     [ "$IP" = "${IP#*:}" ] && IP_PARAM="-4" || IP_PARAM="-6"
 
     while :; do
-        printf "$(localize "enter_port")"
+        printf "%s" "$(localize "enter_port")"
         read -r PORT
         PORT="${PORT:-8090}"
-        if [[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -gt 0 -a "$PORT" -lt 65536 ]; then
+        if printf "%s" "$PORT" | grep -qE '^[0-9]+$' && [ "$PORT" -gt 0 ] && [ "$PORT" -lt 65536 ]; then
             break
-        else
-            info "port_range" ""
         fi
+        info "port_range" ""
     done
 }
 
@@ -383,27 +365,23 @@ server_settings() {
 install_torrserver() {
     server_settings
     create_dirs
-    
-    # Загрузка
+
     if ! download_torrserver; then
         error "install_failed" "Download failed"
     fi
-    
-    # Создание service файла
+
     if ! create_service_file; then
         error "install_failed" "Service creation failed"
     fi
-    
-    # Включение автозагрузки
+
     if ! /etc/init.d/"$SERVICE_NAME" enable; then
         error "autostart_error" ""
     fi
-    
-    # Запуск сервиса
+
     if ! /etc/init.d/"$SERVICE_NAME" start; then
         error "start_error" ""
     fi
-    
+
     success "install_success" ""
     info "address" "http://${IP}:${PORT}"
     info "logs" "${LOG_DIR}/error.log"
@@ -428,9 +406,8 @@ uninstall_torrserver() {
     fi
 }
 
-# Проверка обновлений
+# Проверка обновлений (после обновления сервис перезапускается)
 check_updates() {
-    # Добавляем проверку установлен ли TorrServer
     if [ ! -f "$INSTALL_DIR/$SERVICE_NAME" ]; then
         error "not_installed" ""
         return 1
@@ -441,25 +418,26 @@ check_updates() {
         error "version_check_error" ""
         return 1
     fi
-    
+
     local latest=$(get_latest_version)
     info "current_ver" "$current"
     info "available_ver" "$latest"
-    
+
     if [ "$current" = "$latest" ]; then
         success "latest_ver" ""
         return 0
     fi
-    
-    printf "$(localize "update_prompt")"
+
+    printf "%s" "$(localize "update_prompt")"
     read -r answer
     case "$answer" in
         [yY]*)
             if download_torrserver; then
+                "/etc/init.d/$SERVICE_NAME" restart >/dev/null 2>&1 || \
+                    "/etc/init.d/$SERVICE_NAME" start >/dev/null 2>&1 || true
                 success "update_success" ""
-                # Проверяем новую версию после обновления
                 new_ver=$(get_current_version)
-                info "updated_to_version" "$new_ver"
+                [ -n "$new_ver" ] && info "updated_to_version" "$new_ver"
             fi
             ;;
         *)
@@ -472,28 +450,28 @@ check_updates() {
 show_menu() {
     clear
     printf "\n%s\n" "===================================="
-    printf "$(localize "menu_title")\n"
+    printf "%s\n" "$(localize "menu_title")"
     printf "%s\n" "===================================="
-    printf "\n$(localize "install")\n"
-    printf "$(localize "uninstall")\n"
-    printf "$(localize "update")\n"
-    printf "$(localize "exit")\n\n"
+    printf "\n%s\n" "$(localize "install")"
+    printf "%s\n" "$(localize "uninstall")"
+    printf "%s\n" "$(localize "update")"
+    printf "%s\n\n" "$(localize "exit")"
 }
 
 # Подтверждение возврата
 confirm_return() {
     printf "\n%s\n" "------------------------------------"
-    printf "$(localize "return_menu")\n"
-    printf "$(localize "exit_script")\n"
+    printf "%s\n" "$(localize "return_menu")"
+    printf "%s\n" "$(localize "exit_script")"
     printf "%s\n" "------------------------------------"
 
     while :; do
-        printf "$(localize "return_prompt")"
+        printf "%s" "$(localize "return_prompt")"
         read -r return_choice
         case "$return_choice" in
             1) return 0 ;;
             2) exit 0 ;;
-            *) printf "$(localize "invalid_choice")\n" ;;
+            *) printf "%s\n" "$(localize "invalid_choice")" ;;
         esac
     done
 }
@@ -507,14 +485,14 @@ ARCH=$(get_architecture)
 while :; do
     show_menu
     while :; do
-        printf "$(localize "choice_prompt")"
+        printf "%s" "$(localize "choice_prompt")"
         read -r choice
         case "$choice" in
             1) path_settings; install_torrserver; confirm_return; break ;;
             2) path_settings; uninstall_torrserver; confirm_return; break ;;
             3) path_settings; check_updates; confirm_return; break ;;
             4) exit 0 ;;
-            *) printf "$(localize "invalid_choice")\n" ;;
+            *) printf "%s\n" "$(localize "invalid_choice")" ;;
         esac
     done
 done
