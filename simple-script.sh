@@ -1,19 +1,16 @@
 #!/bin/sh
 
-# Цвета для вывода
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
 NC='\033[0m'
 
-# Инициализация языковых переменных
 init_language() {
     printf "Выберите язык / Select language:\n"
     printf "1. Русский\n"
     printf "2. English\n"
     printf "Ваш выбор / Your choice [1-2]: "
     read -r lang_choice
-
     case $lang_choice in
         1) LANG="ru" ;;
         2) LANG="en" ;;
@@ -21,7 +18,6 @@ init_language() {
     esac
 }
 
-# Локализованные сообщения
 localize() {
     key="$1"
     param="${2:-}"
@@ -78,6 +74,9 @@ localize() {
                 "upx_installed_compressed") echo "UPX installed and file compressed" ;;
                 "upx_installed_failed") echo "UPX installed but compression failed" ;;
                 "upx_not_available") echo "UPX not available, using original file" ;;
+                "service_file_updating") echo "Service file differs from template, updating..." ;;
+                "service_file_updated") echo "Service file updated and service restarted" ;;
+                "service_file_ok") echo "Service file is up to date" ;;
                 *) echo "$key" ;;
             esac
             ;;
@@ -133,6 +132,9 @@ localize() {
                 "upx_installed_compressed") echo "UPX установлен и файл успешно сжат" ;;
                 "upx_installed_failed") echo "UPX установлен, но сжатие не удалось" ;;
                 "upx_not_available") echo "UPX недоступен, используется оригинальный файл" ;;
+                "service_file_updating") echo "Service-файл отличается от шаблона, обновление..." ;;
+                "service_file_updated") echo "Service-файл обновлён, сервис перезапущен" ;;
+                "service_file_ok") echo "Service-файл актуален" ;;
                 *) echo "$key" ;;
             esac
             ;;
@@ -141,36 +143,23 @@ localize() {
 
 error() {
     local msg
-    if [ $# -gt 1 ]; then
-        msg=$(localize "$1" "$2")
-    else
-        msg=$(localize "$1" "")
-    fi
+    if [ $# -gt 1 ]; then msg=$(localize "$1" "$2"); else msg=$(localize "$1" ""); fi
     printf "${RED}[ERROR] %s${NC}\n" "$msg" >&2
     exit 1
 }
 
 info() {
     local msg
-    if [ $# -gt 1 ]; then
-        msg=$(localize "$1" "$2")
-    else
-        msg=$(localize "$1" "")
-    fi
+    if [ $# -gt 1 ]; then msg=$(localize "$1" "$2"); else msg=$(localize "$1" ""); fi
     printf "%s\n" "$msg"
 }
 
 success() {
     local msg
-    if [ $# -gt 1 ]; then
-        msg=$(localize "$1" "$2")
-    else
-        msg=$(localize "$1" "")
-    fi
+    if [ $# -gt 1 ]; then msg=$(localize "$1" "$2"); else msg=$(localize "$1" ""); fi
     printf "${GREEN}%s${NC}\n" "$msg"
 }
 
-# Автоопределение IP роутера
 get_default_lan_ip() {
     local lan_ip=$(uci -q get network.lan.ipaddr)
     if [ -z "$lan_ip" ]; then
@@ -179,7 +168,6 @@ get_default_lan_ip() {
     echo "${lan_ip:-192.168.1.1}"
 }
 
-# Определение архитектуры
 get_architecture() {
     case $(uname -m) in
         x86_64|amd64) printf "amd64\n" ;;
@@ -195,7 +183,6 @@ get_architecture() {
     esac
 }
 
-# Валидация IP-адреса — только возвращает 0/1, БЕЗ вызова error
 validate_ip() {
     ip="$1"
     if printf "%s" "$ip" | grep -Eq '^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?).){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'; then
@@ -207,7 +194,6 @@ validate_ip() {
     return 1
 }
 
-# Получение последней версии
 get_latest_version() {
     local tmp_file=$(mktemp)
     wget -q -O "$tmp_file" "https://api.github.com/repos/YouROK/TorrServer/releases/latest"
@@ -217,7 +203,6 @@ get_latest_version() {
     printf "%s\n" "$latest"
 }
 
-# Получение текущей версии
 get_current_version() {
     [ -f "$INSTALL_DIR/$SERVICE_NAME" ] || return 1
     ver=$("$INSTALL_DIR/$SERVICE_NAME" --version 2>&1 | tail -n 1 | sed -n 's/.*TorrServer \([^ ]*\).*/\1/p')
@@ -225,7 +210,6 @@ get_current_version() {
     printf "%s\n" "$ver"
 }
 
-# Создание директорий
 create_dirs() {
     LOG_DIR="$INSTALL_DIR/log"
     CONF_DIR="$INSTALL_DIR/conf"
@@ -233,7 +217,6 @@ create_dirs() {
     chmod 700 "$INSTALL_DIR" "$LOG_DIR" "$CONF_DIR"
 }
 
-# Загрузка TorrServer
 download_torrserver() {
     url="https://github.com/YouROK/TorrServer/releases/latest/download/TorrServer-linux-$ARCH"
     info "downloading" "$ARCH"
@@ -284,9 +267,9 @@ download_torrserver() {
     return 0
 }
 
-# Создание service-файла (добавлен флаг -ip)
-create_service_file() {
-    info "creating_service"
+# Генерирует содержимое service-файла в stdout по актуальному шаблону.
+# Требует глобально заданных: INSTALL_DIR, SERVICE_NAME, CONF_DIR, LOG_FILE, IP, PORT, IP_PARAM
+render_service_file() {
     printf '#!/bin/sh /etc/rc.common
 START=99
 USE_PROCD=1
@@ -319,33 +302,78 @@ reload_service() {
 stop_service() {
     procd_kill "$SERVICE_NAME" 9 >/dev/null 2>&1
 }
-' \
-    "$INSTALL_DIR/$SERVICE_NAME" "$CONF_DIR" "$LOG_DIR/error.log" "$IP" "$PORT" "$IP_PARAM" "$SERVICE_NAME" > "/etc/init.d/$SERVICE_NAME" || error "service_error"
+' "$INSTALL_DIR/$SERVICE_NAME" "$CONF_DIR" "$LOG_FILE" "$IP" "$PORT" "$IP_PARAM" "$SERVICE_NAME"
+}
+
+create_service_file() {
+    info "creating_service"
+    render_service_file > "/etc/init.d/$SERVICE_NAME" || error "service_error"
     chmod +x "/etc/init.d/$SERVICE_NAME"
 }
 
-# Настройки путей
+# Возвращает 0, если текущий service-файл отличается от шаблона, и 1 — если совпадает.
+service_file_differs() {
+    local existing="/etc/init.d/$SERVICE_NAME"
+    [ -f "$existing" ] || return 0
+    local tmp="$(mktemp)"
+    render_service_file > "$tmp" || { rm -f "$tmp"; return 0; }
+    if cmp -s "$tmp" "$existing"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    rm -f "$tmp"
+    return 0
+}
+
+# Извлекает текущие настройки из service-файла.
+# Возвращает 1, если файл отсутствует или IP не найден (тогда sync не выполняется).
+read_service_settings_from_file() {
+    local f="/etc/init.d/$SERVICE_NAME"
+    [ -f "$f" ] || return 1
+    IP=$(sed -n 's/^IP="\(.*\)"$/\1/p' "$f" | head -n1)
+    PORT=$(sed -n 's/^PORT="\(.*\)"$/\1/p' "$f" | head -n1)
+    IP_PARAM=$(sed -n 's/^IP_PARAM="\(.*\)"$/\1/p' "$f" | head -n1)
+    CONF_DIR=$(sed -n 's/^CONF_DIR="\(.*\)"$/\1/p' "$f" | head -n1)
+    LOG_FILE=$(sed -n 's/^LOG_FILE="\(.*\)"$/\1/p' "$f" | head -n1)
+    [ -n "$IP" ] || return 1
+    [ -z "$PORT" ] && PORT="8090"
+    [ -z "$IP_PARAM" ] && { [ "$IP" = "${IP#*:}" ] && IP_PARAM="-4" || IP_PARAM="-6"; }
+    [ -z "$CONF_DIR" ] && CONF_DIR="$INSTALL_DIR/conf"
+    [ -z "$LOG_FILE" ] && LOG_FILE="$INSTALL_DIR/log/error.log"
+    return 0
+}
+
+# Принудительное обновление service-файла, если он отличается от шаблона.
+# Возвращает 0 если файл был обновлён, 1 если уже актуален.
+sync_service_file() {
+    if service_file_differs; then
+        info "service_file_updating"
+        create_service_file
+        /etc/init.d/"$SERVICE_NAME" enable >/dev/null 2>&1 || true
+        /etc/init.d/"$SERVICE_NAME" restart >/dev/null 2>&1 || \
+            /etc/init.d/"$SERVICE_NAME" start >/dev/null 2>&1 || true
+        success "service_file_updated"
+        return 0
+    fi
+    return 1
+}
+
 path_settings() {
     printf "%s" "$(localize "install_path")"
     read -r INSTALL_DIR
     INSTALL_DIR=${INSTALL_DIR:-/opt/torrserver}
-
     printf "%s" "$(localize "service_name")"
     read -r SERVICE_NAME
     SERVICE_NAME=${SERVICE_NAME:-torrserver}
 }
 
-# Настройки сервера (при неверном IP — цикл, а не exit)
 server_settings() {
     DEFAULT_IP=$(get_default_lan_ip)
-
     while :; do
         printf "%s" "$(localize "enter_ip" "$DEFAULT_IP")"
         read -r IP
         IP="${IP:-$DEFAULT_IP}"
-        if validate_ip "$IP"; then
-            break
-        fi
+        if validate_ip "$IP"; then break; fi
         info "invalid_ip" "$IP"
     done
     [ "$IP" = "${IP#*:}" ] && IP_PARAM="-4" || IP_PARAM="-6"
@@ -361,33 +389,21 @@ server_settings() {
     done
 }
 
-# Установка
 install_torrserver() {
     server_settings
     create_dirs
-
-    if ! download_torrserver; then
-        error "install_failed" "Download failed"
-    fi
-
-    if ! create_service_file; then
-        error "install_failed" "Service creation failed"
-    fi
-
-    if ! /etc/init.d/"$SERVICE_NAME" enable; then
-        error "autostart_error" ""
-    fi
-
-    if ! /etc/init.d/"$SERVICE_NAME" start; then
+    if ! download_torrserver; then error "install_failed" "Download failed"; fi
+    if ! create_service_file; then error "install_failed" "Service creation failed"; fi
+    if ! /etc/init.d/"$SERVICE_NAME" enable; then error "autostart_error" ""; fi
+    # restart || start — чтобы при повторной установке новые IP/PORT применились
+    if ! { /etc/init.d/"$SERVICE_NAME" restart >/dev/null 2>&1 || /etc/init.d/"$SERVICE_NAME" start; }; then
         error "start_error" ""
     fi
-
     success "install_success" ""
     info "address" "http://${IP}:${PORT}"
     info "logs" "${LOG_DIR}/error.log"
 }
 
-# Удаление
 uninstall_torrserver() {
     if [ -f "/etc/init.d/$SERVICE_NAME" ]; then
         "/etc/init.d/$SERVICE_NAME" stop >/dev/null 2>&1 || true
@@ -397,7 +413,6 @@ uninstall_torrserver() {
     else
         info "service_not_found" "$SERVICE_NAME"
     fi
-
     if [ -d "$INSTALL_DIR" ]; then
         rm -rf "$INSTALL_DIR"
         success "dir_removed" "$INSTALL_DIR"
@@ -406,13 +421,22 @@ uninstall_torrserver() {
     fi
 }
 
-# Проверка обновлений (после обновления сервис перезапускается)
 check_updates() {
     if [ ! -f "$INSTALL_DIR/$SERVICE_NAME" ]; then
         error "not_installed" ""
         return 1
     fi
 
+    # 1) Принудительно синхронизируем service-файл с шаблоном.
+    #    Если извлечь IP из старого файла не удалось — просто пропускаем,
+    #    чтобы не затирать пользовательские настройки вслепую.
+    if read_service_settings_from_file; then
+        if ! sync_service_file; then
+            info "service_file_ok" ""
+        fi
+    fi
+
+    # 2) Проверка версии бинарника.
     local current=$(get_current_version)
     if [ -z "$current" ]; then
         error "version_check_error" ""
@@ -446,7 +470,6 @@ check_updates() {
     esac
 }
 
-# Главное меню
 show_menu() {
     clear
     printf "\n%s\n" "===================================="
@@ -458,13 +481,11 @@ show_menu() {
     printf "%s\n\n" "$(localize "exit")"
 }
 
-# Подтверждение возврата
 confirm_return() {
     printf "\n%s\n" "------------------------------------"
     printf "%s\n" "$(localize "return_menu")"
     printf "%s\n" "$(localize "exit_script")"
     printf "%s\n" "------------------------------------"
-
     while :; do
         printf "%s" "$(localize "return_prompt")"
         read -r return_choice
@@ -476,12 +497,10 @@ confirm_return() {
     done
 }
 
-# Инициализация
 set -eu
 init_language
 ARCH=$(get_architecture)
 
-# Главный цикл
 while :; do
     show_menu
     while :; do
