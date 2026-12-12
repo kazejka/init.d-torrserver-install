@@ -284,7 +284,7 @@ SERVICE_NAME="%s"
 
 start_service() {
     procd_open_instance
-    procd_set_param command "$APP" $IP_PARAM -ip "$IP" -p "$PORT" -d "$CONF_DIR" -l "$LOG_FILE"
+    procd_set_param command "$APP" $IP_PARAM "$IP" -p "$PORT" -d "$CONF_DIR" -l "$LOG_FILE"
     procd_set_param respawn
     procd_set_param respawn_retry 5
     procd_set_param stdout 1
