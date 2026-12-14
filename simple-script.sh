@@ -1,6 +1,4 @@
-#!/bin/sh
-
-RED='\033[0;31m'
+ED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
 NC='\033[0m'
@@ -77,6 +75,12 @@ localize() {
                 "service_file_updating") echo "Service file differs from template, updating..." ;;
                 "service_file_updated") echo "Service file updated and service restarted" ;;
                 "service_file_ok") echo "Service file is up to date" ;;
+                "download_success") echo "Downloaded successfully: $param bytes" ;;
+                "download_error_404") echo "File not found on server (unsupported architecture: $param?)" ;;
+                "download_error_empty") echo "Server returned an empty file" ;;
+                "download_error_small") echo "Downloaded file is too small ($param bytes) — probably an error page" ;;
+                "download_error_invalid") echo "Downloaded file is not a valid ELF binary (size: $param bytes)" ;;
+                "download_error_generic") echo "Download failed (wget exit code: $param). See debug info above" ;;
                 *) echo "$key" ;;
             esac
             ;;
@@ -135,6 +139,12 @@ localize() {
                 "service_file_updating") echo "Service-файл отличается от шаблона, обновление..." ;;
                 "service_file_updated") echo "Service-файл обновлён, сервис перезапущен" ;;
                 "service_file_ok") echo "Service-файл актуален" ;;
+                "download_success") echo "Успешно загружено: $param байт" ;;
+                "download_error_404") echo "Файл не найден на сервере (неподдерживаемая архитектура: $param?)" ;;
+                "download_error_empty") echo "Сервер вернул пустой файл" ;;
+                "download_error_small") echo "Файл слишком мал ($param байт) — вероятно, это страница ошибки" ;;
+                "download_error_invalid") echo "Загруженный файл не является бинарником ELF (размер: $param байт)" ;;
+                "download_error_generic") echo "Ошибка загрузки (код возврата wget: $param). Диагностика выше" ;;
                 *) echo "$key" ;;
             esac
             ;;
@@ -144,7 +154,7 @@ localize() {
 error() {
     local msg
     if [ $# -gt 1 ]; then msg=$(localize "$1" "$2"); else msg=$(localize "$1" ""); fi
-    printf "${RED}[ERROR] %s${NC}\n" "$msg" >&2
+    printf "${RED:-}[ERROR] %s${NC:-}\n" "$msg" >&2
     exit 1
 }
 
@@ -157,7 +167,7 @@ info() {
 success() {
     local msg
     if [ $# -gt 1 ]; then msg=$(localize "$1" "$2"); else msg=$(localize "$1" ""); fi
-    printf "${GREEN}%s${NC}\n" "$msg"
+    printf "${GREEN:-}%s${NC:-}\n" "$msg"
 }
 
 get_default_lan_ip() {
@@ -225,14 +235,83 @@ create_dirs() {
 }
 
 download_torrserver() {
-    url="https://github.com/YouROK/TorrServer/releases/latest/download/TorrServer-linux-$ARCH"
+    original_url="https://github.com/YouROK/TorrServer/releases/latest/download/TorrServer-linux-$ARCH"
     info "downloading" "$ARCH"
+    printf "  URL (direct): %s\n" "$original_url"
 
     temp_file="${INSTALL_DIR}/torrserver.tmp.$$"
 
-    if ! wget --timeout=30 -q -O "$temp_file" "$url"; then
+    mirrors="
+        https://gh-proxy.com/
+        https://ghfast.top/
+        https://ghproxy.net/
+        https://github.akams.cn/
+    "
+
+    download_ok=0
+
+    # 1. Пробуем зеркала
+    for mirror in $mirrors; do
+        url="${mirror}${original_url}"
+        printf "  Trying mirror: %s\n" "$url"
+
+        wget_rc=0
+        wget -T 30 -O "$temp_file" "$url" || wget_rc=$?
+
+        if [ "$wget_rc" -eq 0 ] && [ -s "$temp_file" ]; then
+            file_size=$(wc -c < "$temp_file" | tr -d ' ')
+            if [ "$file_size" -gt 1000000 ] && ! head -c 500 "$temp_file" | grep -qiE 'html|not found|404|<!doctype'; then
+                download_ok=1
+                break
+            fi
+        fi
         [ -f "$temp_file" ] && rm -f "$temp_file"
-        error "download_error" ""
+    done
+
+    # 2. Если все зеркала не сработали, пробуем прямой GitHub
+    if [ "$download_ok" -eq 0 ]; then
+        printf "  All mirrors failed, trying direct GitHub...\n"
+        url="$original_url"
+        wget_rc=0
+        wget -T 30 -O "$temp_file" "$url" || wget_rc=$?
+
+        if [ "$wget_rc" -eq 0 ] && [ -s "$temp_file" ]; then
+            file_size=$(wc -c < "$temp_file" | tr -d ' ')
+            if [ "$file_size" -gt 1000000 ] && ! head -c 500 "$temp_file" | grep -qiE 'html|not found|404|<!doctype'; then
+                download_ok=1
+            fi
+        fi
+    fi
+
+    if [ "$download_ok" -eq 0 ]; then
+        [ -f "$temp_file" ] && rm -f "$temp_file"
+        printf "${YELLOW:-}[DEBUG] URL: %s${NC:-}\n" "$original_url" >&2
+        error "download_error_generic" "All mirrors and direct download failed"
+        return 1
+    fi
+
+    file_size=$(wc -c < "$temp_file" 2>/dev/null | tr -d ' ')
+    info "download_success" "$file_size"
+
+    # --- ELF-магия: первые 4 байта должны быть 0x7F 'E' 'L' 'F' ---
+    # busybox на OpenWrt обычно НЕ имеет od, зато имеет hexdump.
+    magic=""
+    if command -v od >/dev/null 2>&1; then
+        magic=$(dd if="$temp_file" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    elif command -v hexdump >/dev/null 2>&1; then
+        magic=$(dd if="$temp_file" bs=1 count=4 2>/dev/null | hexdump -v -e '/1 "%02x"')
+    elif command -v xxd >/dev/null 2>&1; then
+        magic=$(dd if="$temp_file" bs=1 count=4 2>/dev/null | xxd -p)
+    else
+        printf "${YELLOW:-}[DEBUG] Нет ни od, ни hexdump, ни xxd — пропускаем ELF-проверку${NC:-}\n" >&2
+        magic="7f454c46"
+    fi
+
+    if [ "$magic" != "7f454c46" ]; then
+        rm -f "$temp_file"
+        printf "${YELLOW:-}[DEBUG] URL: %s${NC:-}\n" "$url" >&2
+        printf "${YELLOW:-}[DEBUG] Первые байты файла: %s (ожидалось 7f454c46 = ELF)${NC:-}\n" "$magic" >&2
+        error "download_error_invalid" "$file_size"
         return 1
     fi
 
@@ -504,7 +583,7 @@ confirm_return() {
     done
 }
 
-set -eu
+set -e
 init_language
 ARCH=$(get_architecture)
 
