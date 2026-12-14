@@ -161,10 +161,17 @@ success() {
 }
 
 get_default_lan_ip() {
-    local lan_ip=$(uci -q get network.lan.ipaddr)
+    local lan_ip
+    lan_ip=$(uci -q get network.lan.ipaddr)
+    lan_ip="${lan_ip%%/*}"
+
     if [ -z "$lan_ip" ]; then
         lan_ip=$(ifconfig br-lan 2>/dev/null | awk '/inet addr/{print substr($2,6)}')
     fi
+    if [ -z "$lan_ip" ]; then
+        lan_ip=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1)
+    fi
+
     echo "${lan_ip:-192.168.1.1}"
 }
 
