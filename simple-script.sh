@@ -162,7 +162,7 @@ success() {
 
 get_default_lan_ip() {
     local lan_ip
-    lan_ip=$(uci -q get network.lan.ipaddr)
+    lan_ip=$(uci -q get network.lan.ipaddr | tr -d '[:space:]')
     lan_ip="${lan_ip%%/*}"
 
     if [ -z "$lan_ip" ]; then
